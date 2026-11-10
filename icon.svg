@@ -1,0 +1,13 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- 与内置插件同一套图标语言：36 网格、蓝色渐变、白色细笔画 -->
+  <rect x="5" y="5" width="26" height="26" rx="7" fill="url(#notifier-tile)" />
+  <path d="M18 9.8c-3.15 0-5.35 2.35-5.35 5.55v4.05L11.1 21.9h13.8l-1.55-2.5v-4.05c0-3.2-2.2-5.55-5.35-5.55Z"
+        stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round" />
+  <path d="M16.2 24.1a1.9 1.9 0 0 0 3.6 0" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" />
+  <defs>
+    <linearGradient id="notifier-tile" x1="18" y1="5" x2="18" y2="31" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF" />
+      <stop offset="1" stop-color="#4A65E8" />
+    </linearGradient>
+  </defs>
+</svg>

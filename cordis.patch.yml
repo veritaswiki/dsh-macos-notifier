@@ -1,0 +1,3 @@
+- insert:
+    - id: macos-notifier
+      name: 'dsh-macos-notifier'
