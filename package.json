@@ -1,6 +1,6 @@
 {
   "name": "dsh-macos-notifier",
-  "version": "3.0.0",
+  "version": "0.1.0",
   "type": "module",
   "description": "Posts a macOS notification titled with the session name when that session finishes a turn; clicking the notification returns to the session.",
   "license": "MIT",
