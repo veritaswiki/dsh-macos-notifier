@@ -214,7 +214,7 @@ window.__ModuleLoader__.load({
       try {
         const snap = readSessions(ctx);
         const row = snap && snap.byId && snap.byId[sessionId];
-        const title = row && (row.title || row.label);
+        const title = row && (row.title || row.displayTitle || row.label);
         return typeof title === 'string' && title.trim() ? title.trim() : null;
       } catch (err) {
         return null;
@@ -226,7 +226,7 @@ window.__ModuleLoader__.load({
         const snap = readSessions(ctx);
         const row = snap && snap.byId && snap.byId[sessionId];
         if (!row) return true;
-        if (row.origin === 'subagent' || row.parentSessionId) return false;
+        if (row.origin === 'subagent' || row.parentId || row.parentSessionId) return false;
         if (row.blank === true) return false;
         return true;
       } catch (err) {

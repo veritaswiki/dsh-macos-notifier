@@ -4,15 +4,15 @@
 ![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
 ![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1-lightgrey)
 
-> 会话干完这一轮时给你一条标题为会话名的 macOS 通知，点一下回到那个会话。通知由 DSH 自己的渲染层发出：不起子进程、不调用 osascript、不写状态文件。
+> 会话干完这一轮时，始终显示应用内提示卡（前台 9 秒 / 后台 60 秒），并在用户允许系统通知后同时发送 macOS 横幅。横幅标题是会话名，点击回到该会话。通知由 DSH 自己的渲染层发出：不起子进程、不调用 osascript、不写状态文件。
 
 ## 它做什么
 
 - 会话从「运行中」变成「已停止」时发一条 macOS 系统通知——`onStatus()` 只放行 `prev === true && isRunning === false` 这一条边沿，运行中途的状态抖动不弹。
-- 通知标题是**会话名**：取 `sessions` 快照里的 `byId[id].title`，读不到时回退 `label`，再读不到用 `DSH`。
+- 通知标题是**会话名**：取 `sessions` 快照里的 `byId[id].title`，读不到时回退 `displayTitle`（兼容旧字段 `label`），再读不到用 `DSH`。
 - **点通知回到那个会话**：`uiWorkspace.openSession(sessionId)`。
 - 同一会话的通知互相替换，不堆成一列：`tag` 固定为 `dsh-session-<sessionId>`；同一会话 2 秒内不重复发（`THROTTLE_MS = 2000`）。
-- 系统通知之外**必定**再发一张应用内提示（同一个事件两路都发）：前台 9 秒、后台 60 秒后自动消失，同屏最多 3 张。
+- 每次会话结束事件**始终**显示一张应用内提示卡，与系统通知权限无关；允许系统横幅后，两条通道同时发送。提示卡前台 9 秒、后台 60 秒后自动消失，同屏最多 3 张，点击同样回到该会话。
 - 会话头部工具区有一个**小铃铛**：点一下发一条测试通知，用来确认通道通不通。
 - 子代理会话、带父会话的会话、空白会话不发通知（`isNotifiable()` 过滤）。
 
@@ -24,8 +24,8 @@
 | --- | --- |
 | 触发 | `ctx.get('remote').$on('api-session/status', (sessionId, isRunning) => …)`，交给 `onStatus()` 判断边沿 |
 | 兜底轮询 | `remote.$on` 不可用时退化为 `setInterval(…, 800)`，比对快照里的 `running` 字段 |
-| 会话过滤 | `isNotifiable()` 跳过 `origin === 'subagent'`、带 `parentSessionId`、`blank === true` 的会话 |
-| 标题 | `ctx.get('sessions')` 快照的 `byId[sessionId].title` → 回退 `label` → 回退 `'DSH'` |
+| 会话过滤 | `isNotifiable()` 跳过 `origin === 'subagent'`、带 `parentId`（兼容旧字段 `parentSessionId`）、`blank === true` 的会话 |
+| 标题 | `ctx.get('sessions')` 快照的 `byId[sessionId].title` → `displayTitle` → 旧字段 `label` → `'DSH'` |
 | 系统通知 | `new Notification(title, { body, tag: 'dsh-session-' + sessionId, silent: false })` |
 | 节流 | `THROTTLE_MS = 2000`，按 `sessionId` 记时，窗口内直接返回 `false` |
 | 点击（主路径） | `n.onclick` → `ctx.get('uiWorkspace').openSession(sessionId)` |
@@ -74,7 +74,9 @@
 
 ### 装完先开系统通知
 
-系统设置 → 通知 → DeepSeek Harness → 打开「允许通知」，样式选「横幅」或「提醒」。没开之前系统横幅不会出现，此时只有应用内提示可见。
+在 macOS 中打开**系统设置 → 通知 → DeepSeek Harness → 横幅**（System Settings → Notifications → DeepSeek Harness → Banners），并打开「允许通知」。系统横幅需要用户授予 DeepSeek Harness 通知权限；横幅标题是会话名，点击回到该会话。
+
+应用内提示卡始终显示，与系统通知权限无关：DSH 窗口在前台并获得焦点时保留 9 秒，后台或失去焦点时保留 60 秒。允许系统横幅后仍会同时显示提示卡；未授权时只有提示卡。
 
 ## 配置
 
@@ -94,9 +96,9 @@
 ## 已知限制
 
 - **仅 macOS 有意义**：用的是渲染层的 Web `Notification`。在普通浏览器里打开同一个 Web GUI 时，通知由浏览器自己发、权限另算，插件不接管。
-- **系统通知未授权时没有横幅**：`systemNotify()` 在 `Notification.permission !== 'granted'` 时直接返回 `false`，此时只剩应用内提示。
+- **系统通知未授权时没有横幅**：`systemNotify()` 在 `Notification.permission !== 'granted'` 时直接返回 `false`；应用内提示卡无论是否授权都会显示，前台 9 秒 / 后台 60 秒。
 - **首次授权要用户动手**：权限只在点击小铃铛的手势里请求（页面加载时自动请求会被系统拒绝）。`denied` / `default` 时点铃铛打开的是系统通知设置，不是权限对话框。
-- **依赖宿主两个契约**：事件名 `api-session/status`，以及 `sessions` 快照字段（`byId[].title` / `label` / `running` / `origin` / `parentSessionId` / `blank`）。宿主改事件名则退化为每 800 ms 轮询；改快照结构则不再触发。全程 try/catch，不抛错、不挡界面。
+- **依赖宿主两个契约**：事件名 `api-session/status`，以及 `sessions.list.getSnapshot()` 的 `byId[]` 字段（`title` / `displayTitle` / `running` / `origin` / `parentId` / `blank`；兼容旧字段 `label` / `parentSessionId`）。仅当 `remote.$on` 不可用或订阅抛错时才启用每 800 ms 轮询；只改事件名但订阅仍成功时不会自动切换。已静态核对 DSH `0.2.2-rc.5`，证据路径见 `CHANGELOG.md`；声明兼容范围为 `>=0.2.2-rc.1 <0.3.0`，未逐一运行验证范围内的所有版本。
 - **补跳只有 90 秒窗口**：点横幅若只把窗口拉到前台、没触发 `onclick`，靠 `window` 的 `focus` 事件补跳；超过 `PENDING_TTL_MS` 不再跳。
 - **不是通知中心**：不保存历史、不分组、UI 里不可调；应用内提示固定盖在页面右下角（`z-index: 2147483000`）。
 - **节流写死**：`THROTTLE_MS = 2000` 硬编码在 `client.js`，同一会话 2 秒内的第二次结束不会重复弹。

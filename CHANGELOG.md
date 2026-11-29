@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.1.1] - 2026-11-29
+
+### Changed
+
+- Corrected both READMEs to state that every eligible session-completion event always publishes an in-app card, regardless of system notification permission: 9 seconds while focused, 60 seconds while unfocused. The card also appears alongside an allowed system banner; notification timing and publication logic are unchanged.
+- Documented macOS permission setup: System Settings → Notifications → DeepSeek Harness → Banners, with Allow Notifications enabled. The system banner title is the session name; clicking it returns to that session.
+- Declared engines: Node `>=20`, DSH `>=0.2.2-rc.1 <0.3.0`.
+- Adapted session snapshot reads to the installed `0.2.2-rc.5` contract: title fallback now includes `displayTitle`, and parent-session filtering includes `parentId`. Legacy `label` and `parentSessionId` fallbacks remain supported. No other client API adaptation was needed.
+- Clarified that polling starts only when remote event subscription is unavailable or throws; an event-name change alone does not activate it.
+
+### Compatibility evidence
+
+Static inspection of the installed DSH `0.2.2-rc.5` host on 2026-11-29. Paths below are relative to `/opt/homebrew/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/`.
+
+| API / contract | Evidence path | Observed contract |
+| --- | --- | --- |
+| Module registration | `dsh-client-modules/src/client/manifest.ts` | `ClientBundleRegistration.factory(require)` and `ClientModuleLoaderTarget.load(registration)` remain available. |
+| Session navigation | `dsh-client-ui-workspace/src/client/navigation.ts` | The `uiWorkspace` service still exposes `openSession(target: SessionTarget): void`; `dsh-api-session-controller/src/client/contract/sessions.ts` defines `SessionTarget` to include a session ID. |
+| Session snapshots | `dsh-api-session-controller/src/client/contract/sessions.ts`; `dsh-api-session-controller/src/client/sessions/service.ts` | `sessions.list` is an observable snapshot with `getSnapshot()` and `byId`. Rows contain `title`, `displayTitle`, `running`, `origin`, `parentId`, and `blank`; `label` and `parentSessionId` are not current row fields. Also checked `dsh-api-session-controller/lib/types/client/sessions/service.d.ts`. |
+| Status subscription | `dsh-api-gateway/src/client/index.ts`; `dsh-api-session-controller/src/client/index.ts`; `dsh-api-session-controller/src/types.ts` | `remote.$on(event, listener)` returns a disposer; `api-session/status(sessionId, running)` remains declared and used by the host client. |
+| Slot registration | `dsh-client-ui-renderer/src/client/registry.ts` | The `slots` service retains `inject(key, callback)` and `register(options, component)`, with disposal through Cordis effects. |
+| Translation | `dsh-client-locale/src/client/index.ts` | The `locale` service retains `register(namespace, { zh, en })` returning a disposer and `bind(namespace)` returning a translation function. |
+| Style overlay | `dsh-client-ui-layout/src/client/index.ts`; `dsh-client-ui-layout/src/client/AppFrame.tsx` | `shell.overlay` remains a root-scoped list slot and is rendered by the app frame. |
+| Bell action | `dsh-client-ui-conversation/src/client/contract/slots.ts`; `dsh-client-ui-conversation/src/client/apply.ts` | `conversation.session.header.utilities` remains a session-scoped list slot. Session scope supplies `sessionId` via `dsh-client-ui-session/src/client/index.ts`. |
+| Bundle configuration | `dsh-client-ui-plugin-manager/src/client/slot-contract.ts`; `dsh-client-ui-plugin-manager/src/client/index.ts` | `plugins.bundle.config` still exists as a root-scoped keyed slot, keyed by package name. This plugin does not use it and has no settings page. |
+
+This records source and declaration compatibility, not a live macOS banner, click-navigation, or full version-range test.
+
 ## [0.1.0] - 2026-11-11
 
 First public release.
