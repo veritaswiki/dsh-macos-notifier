@@ -1,131 +1,141 @@
-# dsh-macos-notifier — 会话结束时的 macOS 通知
+# dsh-macos-notifier — 会话结束时的一条通知
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
-![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1-lightgrey)
+![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0-lightgrey)
+![npm](https://img.shields.io/npm/v/dsh-macos-notifier)
 
-> 会话干完这一轮时，始终显示应用内提示卡（前台 9 秒 / 后台 60 秒），并在用户允许系统通知后同时发送 macOS 横幅。横幅标题是会话名，点击回到该会话。通知由 DSH 自己的渲染层发出：不起子进程、不调用 osascript、不写状态文件。
+> 会话跑完这一轮时发一条 macOS 通知（标题是会话名，点击回到那个会话），同时**必定**在窗口右下角显示一张应用内提示：窗口在前台 9 秒、在后台 60 秒。通知由 DSH 自己的渲染层发出——不起子进程、不调用 `osascript`、不写状态文件。
 
-## 它做什么
+## 这是什么
 
-- 会话从「运行中」变成「已停止」时发一条 macOS 系统通知——`onStatus()` 只放行 `prev === true && isRunning === false` 这一条边沿，运行中途的状态抖动不弹。
-- 通知标题是**会话名**：取 `sessions` 快照里的 `byId[id].title`，读不到时回退 `displayTitle`（兼容旧字段 `label`），再读不到用 `DSH`。
-- **点通知回到那个会话**：`uiWorkspace.openSession(sessionId)`。
-- 同一会话的通知互相替换，不堆成一列：`tag` 固定为 `dsh-session-<sessionId>`；同一会话 2 秒内不重复发（`THROTTLE_MS = 2000`）。
-- 每次会话结束事件**始终**显示一张应用内提示卡，与系统通知权限无关；允许系统横幅后，两条通道同时发送。提示卡前台 9 秒、后台 60 秒后自动消失，同屏最多 3 张，点击同样回到该会话。
-- 会话头部工具区有一个**小铃铛**：点一下发一条测试通知，用来确认通道通不通。
-- 子代理会话、带父会话的会话、空白会话不发通知（`isNotifiable()` 过滤）。
+- 一个**维护级**的 DSH 插件：只做「会话结束 → 通知我」这一件事，不加新能力。
+- 两条通道一起发：系统通知（需要授权）和**始终显示**的应用内提示卡，后者保证 macOS 把横幅压成静默时你也不会漏掉。
+- 会话头部有一个小铃铛，用来确认通知通道通不通。
 
-## 它怎么做
+**它不做什么**（挡误用，三句话里的第三句）：
 
-全部逻辑在 `client.js`，跑在 DSH 的渲染层里；`index.js` 是一个空的 no-op 插件。
+- 不做**告警中心**：不区分严重程度、不分类型、不做聚合策略，只有「这一轮结束了」一种事件。
+- 不做**历史列表**：不保存过往通知，关掉即消失；要回溯请用会话列表本身。
+- 不**替代系统通知中心**：横幅的展示、静音、专注模式、通知分组全部由 macOS 决定，插件只负责投递一次。
 
-| 环节 | 实现（`client.js`） |
-| --- | --- |
-| 触发 | `ctx.get('remote').$on('api-session/status', (sessionId, isRunning) => …)`，交给 `onStatus()` 判断边沿 |
-| 兜底轮询 | `remote.$on` 不可用时退化为 `setInterval(…, 800)`，比对快照里的 `running` 字段 |
-| 会话过滤 | `isNotifiable()` 跳过 `origin === 'subagent'`、带 `parentId`（兼容旧字段 `parentSessionId`）、`blank === true` 的会话 |
-| 标题 | `ctx.get('sessions')` 快照的 `byId[sessionId].title` → `displayTitle` → 旧字段 `label` → `'DSH'` |
-| 系统通知 | `new Notification(title, { body, tag: 'dsh-session-' + sessionId, silent: false })` |
-| 节流 | `THROTTLE_MS = 2000`，按 `sessionId` 记时，窗口内直接返回 `false` |
-| 点击（主路径） | `n.onclick` → `ctx.get('uiWorkspace').openSession(sessionId)` |
-| 点击（兜底） | 发通知时把 `sessionId` 写进 `localStorage['dsh.macos-notifier.pending']`（`PENDING_TTL_MS = 90000`），`window` 的 `focus` 事件里 `takePending()` 补跳一次 |
-| 应用内提示 | 命令式 DOM：`document.body` 上挂 `[data-mn-layer]` 容器，不经过 React 插槽，同屏最多 3 张 |
-| 小铃铛 | `slots.inject('conversation.session.header.utilities', …)`，`id: 'macos-notifier-action'`，`order: 90` |
-| 样式宿主 | `slots.inject('shell.overlay', …)` 只注册一段 `<style>`，`id: 'macos-notifier-style'`，`order: 200`，随插件卸载移除 |
-| 宿主侧 | `index.js` 的 `apply()` 是空函数，只提供一行可启停的 Loader entry |
+## 30 秒上手
 
-因为通知和跳转在同一个渲染层里，点击时手里直接握着 `sessionId`：
+**方式 A：让 Agent 用 `plugin_manager` 安装**（推荐）
 
-- 不起子进程：`index.js` 无 import，`client.js` 只用宿主提供的 `require('react')` 和浏览器的 `Notification` / DOM API；
-- 不调用 osascript，也就不会把通知归属到别的 App；
-- 不写状态文件，也不需要自定义 URL 协议。
+对 DSH 里的 Agent 说「装 `dsh-macos-notifier`」，它会执行：
 
-## 安装
+```
+plugin_manager({ action: "install_bundle", target: "github:veritaswiki/dsh-macos-notifier" })
+plugin_manager({ action: "set_bundle", target: "dsh-macos-notifier", enabled: true })
+```
 
-本插件是 DSH（Cordis）bundle，三种装法。
+已 clone 到本地就把 `target` 换成 `file:/abs/path/to/dsh-macos-notifier`。
 
-### 方式 A：让 Agent 用 `plugin_manager` 安装
+**方式 B：手动挂到 profile**
 
-在 DSH 里对 Agent 说「装 `dsh-macos-notifier`」，它会调 `plugin_manager`：
+1. 把仓库放到任意目录，记作 `/abs/path/to/dsh-macos-notifier`。
+2. 编辑 `~/.dsh/profiles/<profile>/package.json`：`dependencies` 里加 `"dsh-macos-notifier": "link:/abs/path/to/dsh-macos-notifier"`，`dsh.profile.bundles` 数组里加 `"dsh-macos-notifier"`。
+3. 在 profile 目录安装依赖（DSH 下次启动也会自己装），重启 DSH。
 
-- `action: "install_bundle"`，`target` 填安装 spec：
-  - 已 clone 到本地：`file:/abs/path/to/dsh-macos-notifier`
-  - 或仓库：`github:veritaswiki/dsh-macos-notifier`
-- 装完 `action: "set_bundle"` 启用。
+**方式 C：npm**
 
-### 方式 B：手动挂到 profile
+`plugin_manager({ action: "install_bundle", target: "dsh-macos-notifier" })`，或手动在 profile 的 `dependencies` 写 `"dsh-macos-notifier": "0.1.2"`。
 
-1. 把仓库放在任意目录（下面记作 `/abs/path/to/dsh-macos-notifier`）。
-2. 编辑 profile 的 `package.json`（`~/.dsh/profiles/<profile>/package.json`）：
-   - `dependencies` 里加 `"dsh-macos-notifier": "link:/abs/path/to/dsh-macos-notifier"`
-   - `dsh.profile.bundles` 数组里加 `"dsh-macos-notifier"`
-3. 在 profile 目录安装依赖（DSH 下次启动时也会自行安装），然后重启 DSH。
+装完想看到横幅，需要在**系统设置 → 通知 → DeepSeek Harness** 里允许通知并选「横幅」；也可以用头部小铃铛一键申请——macOS 只认用户手势里的权限请求。
 
-### 方式 C：从源码
+## 它如何工作
 
-1. `git clone https://github.com/veritaswiki/dsh-macos-notifier.git` 到任意目录。
-2. 同方式 B，只把依赖写成 `"dsh-macos-notifier": "file:/abs/path/to/dsh-macos-notifier"`。
-3. 重启 DSH。
+**宿主接口层。** 插件在客户端订阅宿主的 `remote.$on('api-session/status', (sessionId, running) => …)`，只认「`true` → `false`」这一条边沿：运行中途的状态抖动、重复事件都不触发。订阅拿不到时退化为每 800 ms 读一次 `sessions.list` 快照并比对 `running` 字段。`index.js` 是空的 no-op 插件，只负责在 profile 里留一行可启停的 Loader entry，不做任何宿主侧动作。
 
-### 依赖说明
+**数据层。** 标题取会话快照 `byId[sessionId]` 的 `title`，缺失时依次回退 `displayTitle`、旧字段 `label`，最后回退 `DSH`。副标题是固定一句「这一轮已结束 · 点击回到该会话」，**不是**最后一条回复的摘要。过滤掉 `origin === 'subagent'`、带父会话（`parentId` / 旧字段 `parentSessionId`）、以及 `blank === true` 的会话——Agent Teams 的成员以子代理会话运行，因此同样被这一条覆盖（宿主用 `origin: 'subagent'` 标记它们，插件没有单独的 Teams 分支）。
 
-`client.js` 只 `require('react')`（宿主提供），`index.js` 没有任何 import。因此本包没有需要单独安装的依赖，也不需要任何 `@deepseek-ai/*` 包；仓库不带 `node_modules`。
-
-### 装完先开系统通知
-
-在 macOS 中打开**系统设置 → 通知 → DeepSeek Harness → 横幅**（System Settings → Notifications → DeepSeek Harness → Banners），并打开「允许通知」。系统横幅需要用户授予 DeepSeek Harness 通知权限；横幅标题是会话名，点击回到该会话。
-
-应用内提示卡始终显示，与系统通知权限无关：DSH 窗口在前台并获得焦点时保留 9 秒，后台或失去焦点时保留 60 秒。允许系统横幅后仍会同时显示提示卡；未授权时只有提示卡。
+**UI 层。** 系统通知走渲染层的 `new Notification(title, { body, tag: 'dsh-session-<id>' })`，`tag` 让同一会话的横幅互相替换而不是堆一列，点击回调直接调用宿主 `uiWorkspace.openSession(sessionId)` 跳回会话。应用内提示是命令式的 DOM 卡片，挂在 `body` 上一个 `[data-mn-layer]` 容器里，不经过 React 插槽，所以任何页面都能弹；样式通过 `shell.overlay` 插槽注入一段 `<style>`，随插件卸载一起清除。
 
 ## 配置
 
-本插件**没有设置页**：`index.js` 的 `apply()` 是空函数，没有 Config schema，所以没有任何能在 UI 里改的配置项。可调的东西只有下面这些代码常量与系统权限：
+**没有设置页**，没有 Config schema：`index.js` 的 `apply()` 是空函数，UI 里没有任何可改的开关。可调的只有代码常量与系统权限：
 
-| 键 | 位置 | 类型 | 默认值 | 说明 |
+| 键 | 位置 | 类型 | 默认 | 改了会怎样 |
 | --- | --- | --- | --- | --- |
-| `THROTTLE_MS` | `client.js` | number | `2000` | 同一会话两条系统通知的最小间隔（毫秒） |
-| `PENDING_TTL_MS` | `client.js` | number | `90000` | 待跳转 `sessionId` 在 `localStorage` 里的有效期（毫秒） |
-| `PENDING_KEY` | `client.js` | string | `'dsh.macos-notifier.pending'` | 待跳转目标的 `localStorage` 键名 |
-| 提示卡存活时间 | `client.js` | number | `9000`（前台）/ `60000`（后台） | 应用内提示自动消失的毫秒数 |
-| 同屏提示卡上限 | `client.js` | number | `3` | 超过就移除最早的一张 |
-| `dsh.client.immediately` | `package.json` | boolean | `true` | client 模块随宿主立即加载 |
-| `dsh.bundle.patch` | `package.json` | string | `./cordis.patch.yml` | bundle 补丁入口 |
-| 系统通知权限 | 系统设置 → 通知 → DeepSeek Harness | 枚举 | 未授权 | 未授权时 `systemNotify()` 直接返回 `false`，不发横幅 |
+| 前台存活时间 | `client.js` `announce()` | number(ms) | `9000` | 窗口可见且有焦点时，提示卡停留多久；悬停或键盘聚焦时暂停计时 |
+| 后台存活时间 | `client.js` `announce()` | number(ms) | `60000` | 窗口隐藏或失焦时停留多久，为的是你切回来还能看见 |
+| `THROTTLE_MS` | `client.js` | number(ms) | `2000` | 同一会话两条**系统通知**的最小间隔；窗口内的第二次不发横幅（应用内提示不受限） |
+| `MAX_TOASTS` | `client.js` | number | `3` | 同屏提示卡上限；再多就先让最旧的一张退场，排队进来 |
+| `MOTION` | `client.js` | object | 进场 `200` / 退场 `144` / 让位 `110` / 微反馈 `110` | 动效档位，见下节；改大只会更慢，不会更顺 |
+| `PENDING_TTL_MS` | `client.js` | number(ms) | `90000` | 待跳转目标在 `localStorage` 里的有效期，超时不再补跳 |
+| `PENDING_KEY` | `client.js` | string | `dsh.macos-notifier.pending` | 待跳转目标的存储键；改它等于丢掉旧版本留下的待跳转 |
+| `dsh.client.immediately` | `package.json` | boolean | `true` | client 模块随宿主立即加载；改 `false` 会晚一步开始监听，可能漏掉第一次结束 |
+| 系统通知权限 | 系统设置 → 通知 → DeepSeek Harness | 枚举 | 未授权 | 未授权时不发横幅，应用内提示照旧；插件不会替你打开权限 |
 
-## 已知限制
+**非法值行为**：所有时间都是「毫秒数，`|| 默认值` 兜底」——`0`、`NaN`、非数字会被替换成默认值，不会出现永不过期的提示；负数会立刻退场。`MAX_TOASTS` 小于 1 时提示一律不进场（不崩，但等于关掉提示卡）。
 
-- **仅 macOS 有意义**：用的是渲染层的 Web `Notification`。在普通浏览器里打开同一个 Web GUI 时，通知由浏览器自己发、权限另算，插件不接管。
-- **系统通知未授权时没有横幅**：`systemNotify()` 在 `Notification.permission !== 'granted'` 时直接返回 `false`；应用内提示卡无论是否授权都会显示，前台 9 秒 / 后台 60 秒。
-- **首次授权要用户动手**：权限只在点击小铃铛的手势里请求（页面加载时自动请求会被系统拒绝）。`denied` / `default` 时点铃铛打开的是系统通知设置，不是权限对话框。
-- **依赖宿主两个契约**：事件名 `api-session/status`，以及 `sessions.list.getSnapshot()` 的 `byId[]` 字段（`title` / `displayTitle` / `running` / `origin` / `parentId` / `blank`；兼容旧字段 `label` / `parentSessionId`）。仅当 `remote.$on` 不可用或订阅抛错时才启用每 800 ms 轮询；只改事件名但订阅仍成功时不会自动切换。已静态核对 DSH `0.2.2-rc.5`，证据路径见 `CHANGELOG.md`；声明兼容范围为 `>=0.2.2-rc.1 <0.3.0`，未逐一运行验证范围内的所有版本。
-- **补跳只有 90 秒窗口**：点横幅若只把窗口拉到前台、没触发 `onclick`，靠 `window` 的 `focus` 事件补跳；超过 `PENDING_TTL_MS` 不再跳。
-- **不是通知中心**：不保存历史、不分组、UI 里不可调；应用内提示固定盖在页面右下角（`z-index: 2147483000`）。
-- **节流写死**：`THROTTLE_MS = 2000` 硬编码在 `client.js`，同一会话 2 秒内的第二次结束不会重复弹。
+## 指令与界面
 
-## 文件
+本插件**没有斜杠指令**。全部入口是两个界面元素：
 
-| 文件 | 作用 |
+| 元素 | 位置 | 做什么 |
+| --- | --- | --- |
+| 小铃铛 | 会话头部工具区（`conversation.session.header.utilities`，`order: 90`） | 点一下申请权限并立刻发一条测试通知；已授权时铃铛不透明，未授权时半透明，悬停提示写着当前状态 |
+| 提示卡 | 窗口右下角，固定位置，最多 3 张 | 标题＝会话名，副标题＝这一轮已结束 + 点击后果；右上角 `×` 只关闭、不跳转；卡片本体点击才回到会话 |
+
+出错时的提示卡用空心圆点区分（不是靠颜色）：权限被拒 → 提示「系统通知未授权 · 已打开「系统设置 › 通知」· 把 DeepSeek Harness 设为「横幅」」；环境里根本没有通知 API → 提示「这个环境没有系统通知 · 当前只有应用内提示 · 用 macOS 版 DSH 才有横幅」。
+
+## 交互与动效
+
+动效语法沿用交付宪章第二节，不另发明：**进场 200ms `cubic-bezier(0.23,1,0.32,1)`、退场 144ms `cubic-bezier(0.32,0,0.67,0)`（= 进场 × 0.72）、让位与微反馈 110ms**；只动 `transform` 与 `opacity`，零弹跳，全部用 `transition` 以便随时打断。
+
+| 状态 | 表现 |
 | --- | --- |
-| `package.json` | bundle 清单：`dsh.bundle.patch` + `dsh.client`（web，立即加载） |
-| `cordis.patch.yml` | 插入 `macos-notifier` Loader 行（`insert.name` 必须等于包名） |
-| `index.js` | Host 侧：空插件，只提供一行可启停的 Loader entry |
-| `client.js` | 客户端全部逻辑：状态边沿、系统通知、应用内提示、小铃铛 |
-| `locale/zh.json`、`locale/en.json` | 插件管理页标题与描述 |
-| `icon.svg` | 插件图标（DSH 内部用） |
-| `assets/icon-180.png` | 180×180 位图图标 |
+| 出现 | 从下方 6px 淡入并落位，200ms；同时告诉用户它从右下角来 |
+| 停留 | 前台 9 秒 / 后台 60 秒；指针悬停或键盘聚焦即暂停，移开接着走剩余时间 |
+| 连续多条 | 一次只让一张进场，上一张动完（200ms）才轮到下一张；同屏最多 3 张，其余排队 |
+| 同会话再来一条 | 不叠新卡，原地替换文案并重置计时，附 110ms 微反馈（和系统通知的 `tag` 替换语义一致） |
+| 被新提示顶掉 | 最旧的一张先以 110ms 退场让位，新卡随后进场，不会两张同时动 |
+| 点击 | 立刻跳转（不等动画），卡片同时 144ms 退场；和系统通知点击走同一个 `uiWorkspace.openSession` |
+| 关闭 | `×` 独立点击区 22×22，`stopPropagation`，只关闭不跳转；标题与 `aria-label` 都写明「不会跳转」 |
+| 出错 | 空心圆点 + 三段式文案（发生了什么 → 当前状态 → 下一步），不闪不抖 |
 
-## 开发
+不抢焦点、不弹模态：提示卡默认不聚焦，键盘用户按 Tab 只会落到 `×` 上。你正在输入的输入框与提示层重叠时，整层按 `transform` 抬到输入框上方（在提示进场之前算好，所以看不见它跳）。
 
-```bash
-node --check index.js
-node --check client.js
-node scripts/sanitize-check.mjs
+**`prefers-reduced-motion: reduce`**：CSS 里 `--mn-dur` 归零（`client.js` 的 `@media (prefers-reduced-motion: reduce)` 段），JS 侧再用 `prefersReducedMotion()` 挡掉内联微反馈，时长全部为 0；出现与消失仍是「有 / 没有」的明确切换，状态可辨识，只是不再移动。
+
+## 已知限制与失败行为
+
+- **只在 macOS 的 DSH 里有意义**：用的是渲染层的 Web `Notification`。在普通浏览器里打开同一个 Web GUI，通知由浏览器自己发、权限另算，插件不接管。
+- **权限没开就只有应用内提示**：`systemNotify()` 在 `Notification.permission !== 'granted'` 时直接返回 `false`。这是设计，不是故障。
+- **首次授权必须由用户手势触发**：页面加载时自动请求会被系统拒绝，所以权限只在点铃铛时申请；`denied` / `default` 时点铃铛打开的是**系统设置**，不是权限对话框。
+- **不区分「正常结束」与「被打断」**：当前任何「运行中 → 已停止」都会通知，包括你手按停止的那一轮——没有「被打断默认静音」这套规则。宿主的状态事件只给 `(sessionId, running)`，没有中断标志，插件无从判断。
+- **没有 AppleScript / `osascript` / Script Editor / 终端通道**：宿主没有 `uiWorkspace` 时，点击横幅只会把窗口拉到前台，不会打开任何外部应用或编辑器。
+- **依赖宿主两个契约**：事件名 `api-session/status`，以及 `sessions.list` 快照的 `byId[]` 字段（`title` / `displayTitle` / `running` / `origin` / `parentId` / `blank`，兼容旧字段 `label` / `parentSessionId`）。只有 `remote.$on` 不可用或订阅抛错时才启用 800 ms 轮询；事件名改了但订阅仍成功不会自动切换。
+- **补跳只有 90 秒窗口**：点横幅若只把窗口拉到前台、没触发 `onclick`，靠 `window` 的 `focus` 事件补跳一次；超过 `PENDING_TTL_MS` 不再跳。
+- **只在本窗口内可见**：应用内提示是页面里的 `position: fixed` 层（`z-index: 2147483000`），盖不住别的应用的窗口，也盖不住全屏应用；横幅落在哪块屏幕由 macOS 决定。
+- **节流写死**：`THROTTLE_MS = 2000`，同一会话 2 秒内的第二次结束不会重复发横幅。
+
+## 兼容性
+
+| 项 | 范围 | 依据 |
+| --- | --- | --- |
+| DSH | `>=0.2.2-rc.1 <0.3.0` | `package.json` 的 `engines.dsh`；2026-11-29 对 `0.2.2-rc.5` 做过契约静态核对，见 `CHANGELOG.md` 0.1.1 的证据表 |
+| Node | `>=20` | 只用标准 ESM 与浏览器 API，无运行时依赖 |
+| 平台 | macOS | 系统通知与应用内提示的组合是为 macOS 的横幅抑制行为设计的 |
+
+声明的是**源码与类型契约**的兼容范围，不是范围内每个版本都跑过；`0.3.0` 尚未发布（2026-12-01 时 npm 上 DSH 最新为 `0.2.2-rc.5`，另有 `0.2.3-alpha.3`），适配计划见 `ROADMAP.md`。
+
+## 更新计划
+
+见 [ROADMAP.md](./ROADMAP.md)。当前段：`0.1.x` 维护——只修体验，不加能力。
+
+## 卸载与回滚
+
+```
+plugin_manager({ action: "set_bundle", target: "dsh-macos-notifier", enabled: false })
+plugin_manager({ action: "remove_bundle", target: "dsh-macos-notifier" })
 ```
 
-本仓库没有自动化测试（没有 `test/` 目录，`package.json` 里也没有 `test` 脚本）；CI 只跑语法检查与脱敏门禁两步。
+手动安装的按相反顺序做：从 profile 的 `dsh.profile.bundles` 里删掉 `"dsh-macos-notifier"`，从 `dependencies` 里删掉那一行，重启 DSH。
 
-`scripts/sanitize-check.mjs` 是脱敏门禁：本机绝对路径、私有包前缀、回环地址、私钥材料、内网地址段、内部主机名、token 前缀一律不许出现，命中即退出码 1。
+回滚很干净：插件不写状态文件、不起进程、不改宿主配置，唯一的残留是 `localStorage` 的 `dsh.macos-notifier.pending`（90 秒自动失效），可手动清掉。升级回旧版本用 `plugin_manager` 指定版本即可，提示卡图层在下次启动时会被清空重建。
 
 ## License
 

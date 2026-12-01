@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "macOS Notifier",
-    "description": "Posts a native macOS notification when a session finishes its turn, titled with the session name; clicking it returns to that session."
+    "description": "Posts a macOS notification when a session finishes its turn (title is the session name, clicking returns to it) and always shows an in-app card in the corner: 9s focused / 60s unfocused."
   }
 }

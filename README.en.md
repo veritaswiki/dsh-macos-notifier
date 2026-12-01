@@ -1,131 +1,141 @@
-# dsh-macos-notifier — macOS notifications when a session finishes
+# dsh-macos-notifier — one notification when a session finishes
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
-![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1-lightgrey)
+![DSH](https://img.shields.io/badge/dsh-%3E%3D0.2.2--rc.1%20%3C0.3.0-lightgrey)
+![npm](https://img.shields.io/npm/v/dsh-macos-notifier)
 
-> Always shows an in-app notice when a session finishes its turn (9 seconds in the foreground / 60 seconds in the background), alongside a macOS banner once the user allows system notifications. The banner title is the session name; clicking it returns to that session. Notifications are posted by the DSH renderer itself: no child process, no osascript, no state file.
+> When a session finishes its turn, post a macOS notification titled with the session name — clicking it returns to that session — and **always** show an in-app card in the bottom-right corner: 9 seconds while the window is focused, 60 seconds while it is in the background. Both channels are driven by the DSH renderer itself: no child process, no `osascript`, no state file.
 
-## What it does
+## What this is
 
-- Fires one macOS notification when a session goes from **running** to **stopped** — `onStatus()` only lets through the `prev === true && isRunning === false` edge, so mid-turn status flapping does not notify.
-- The notification title is the **session name**: `byId[id].title` from the `sessions` snapshot, falling back to `displayTitle` (with legacy `label` support), then to `DSH`.
-- **Clicking the notification returns to that session**: `uiWorkspace.openSession(sessionId)`.
-- Notifications for the same session replace each other instead of stacking: `tag` is always `dsh-session-<sessionId>`, and the same session is throttled for 2 seconds (`THROTTLE_MS = 2000`).
-- Every session-completion event **always** shows an in-app notice, regardless of system notification permission; once system banners are allowed, both channels fire together. The notice disappears after 9 seconds in the foreground and 60 seconds in the background, with at most 3 on screen; clicking it also returns to that session.
-- A **small bell** in the session header utilities posts a test notification, to confirm the channel works.
-- Subagent sessions, sessions with a parent session, and blank sessions are skipped (`isNotifiable()`).
+- A **maintenance-level** DSH plugin that does exactly one thing: "the session finished — tell me". No new capabilities.
+- Two channels at once: the system notification (needs permission) and an **always shown** in-app card, so a banner that macOS suppresses to silent never makes you miss the turn.
+- A small bell in the session header, there to prove the channel works.
+
+**What it does not do** (the third sentence, to block misuse):
+
+- It is not an **alert center**: one event kind, no severity, no type, no aggregation policy.
+- It is not a **history list**: nothing is stored, a dismissed card is gone — history lives in the session list.
+- It does not **replace Notification Center**: display, silencing, Focus, and grouping are all macOS decisions; the plugin only delivers once.
+
+## 30-second setup
+
+**Option A: let the agent install it with `plugin_manager`** (recommended)
+
+Say "install `dsh-macos-notifier`" inside DSH; the agent runs:
+
+```
+plugin_manager({ action: "install_bundle", target: "github:veritaswiki/dsh-macos-notifier" })
+plugin_manager({ action: "set_bundle", target: "dsh-macos-notifier", enabled: true })
+```
+
+Already cloned? Use `file:/abs/path/to/dsh-macos-notifier` as `target`.
+
+**Option B: attach it to a profile by hand**
+
+1. Put the repository anywhere, referred to below as `/abs/path/to/dsh-macos-notifier`.
+2. Edit `~/.dsh/profiles/<profile>/package.json`: add `"dsh-macos-notifier": "link:/abs/path/to/dsh-macos-notifier"` to `dependencies`, and `"dsh-macos-notifier"` to the `dsh.profile.bundles` array.
+3. Install dependencies in the profile directory (DSH also does this on the next start), then restart DSH.
+
+**Option C: npm**
+
+`plugin_manager({ action: "install_bundle", target: "dsh-macos-notifier" })`, or pin `"dsh-macos-notifier": "0.1.2"` in the profile `dependencies`.
+
+To actually see banners, allow notifications and pick Banners for **DeepSeek Harness** in **System Settings → Notifications**; the header bell can request permission for you — macOS only honours a request made inside a user gesture.
 
 ## How it works
 
-All the logic lives in `client.js` and runs inside the DSH renderer; `index.js` is an empty no-op plugin.
+**Host interface layer.** The client subscribes to `remote.$on('api-session/status', (sessionId, running) => …)` and accepts only the `true` → `false` edge: mid-run flapping and duplicate events never fire. When the subscription is unavailable it falls back to reading the `sessions.list` snapshot every 800 ms and comparing the `running` field. `index.js` is an empty no-op plugin whose only job is to keep one toggleable Loader entry in the profile; it does nothing on the host side.
 
-| Step | Implementation (`client.js`) |
-| --- | --- |
-| Trigger | `ctx.get('remote').$on('api-session/status', (sessionId, isRunning) => …)`, then `onStatus()` decides the edge |
-| Poll fallback | When `remote.$on` is unavailable it degrades to `setInterval(…, 800)` comparing the `running` field of the snapshot |
-| Session filter | `isNotifiable()` skips `origin === 'subagent'`, entries with `parentId` (or legacy `parentSessionId`), and `blank === true` |
-| Title | `ctx.get('sessions')` snapshot `byId[sessionId].title` → `displayTitle` → legacy `label` → `'DSH'` |
-| System notification | `new Notification(title, { body, tag: 'dsh-session-' + sessionId, silent: false })` |
-| Throttle | `THROTTLE_MS = 2000`, keyed by `sessionId`; inside the window it returns `false` |
-| Click (main) | `n.onclick` → `ctx.get('uiWorkspace').openSession(sessionId)` |
-| Click (fallback) | The target `sessionId` is written to `localStorage['dsh.macos-notifier.pending']` (`PENDING_TTL_MS = 90000`); `takePending()` runs on the `window` `focus` event |
-| In-app notice | Imperative DOM: a `[data-mn-layer]` container on `document.body`, not routed through a React slot, at most 3 at a time |
-| Bell | `slots.inject('conversation.session.header.utilities', …)`, `id: 'macos-notifier-action'`, `order: 90` |
-| Style host | `slots.inject('shell.overlay', …)` registers only a `<style>` block, `id: 'macos-notifier-style'`, `order: 200`, removed on uninstall |
-| Host side | `apply()` in `index.js` is empty; it only provides a loader entry that can be toggled |
+**Data layer.** The title comes from the session snapshot `byId[sessionId].title`, falling back to `displayTitle`, then the legacy `label`, then `DSH`. The subtitle is one fixed sentence — "Turn finished — click to return to this session" — **not** a summary of the last reply. Sessions with `origin === 'subagent'`, a parent session (`parentId` / legacy `parentSessionId`), or `blank === true` are filtered out; Agent Teams members run as subagent sessions, so the same rule covers them (the host marks them with `origin: 'subagent'`; there is no separate Teams branch).
 
-Because the notification and the jump happen in the same renderer, the click handler already holds the `sessionId`:
-
-- no child process: `index.js` has no imports, and `client.js` only uses the host-provided `require('react')` plus the browser `Notification` / DOM APIs;
-- no osascript, so the notification is not attributed to another app;
-- no state file and no custom URL scheme.
-
-## Install
-
-This is a DSH (Cordis) bundle; three ways to install it.
-
-### A. Through `plugin_manager`
-
-Ask the agent in DSH to install `dsh-macos-notifier`; it calls `plugin_manager`:
-
-- `action: "install_bundle"`, `target` = an install spec:
-  - local clone: `file:/abs/path/to/dsh-macos-notifier`
-  - or the repository: `github:veritaswiki/dsh-macos-notifier`
-- then `action: "set_bundle"` to enable it.
-
-### B. Manually attach to a profile
-
-1. Put the repository anywhere (referred to as `/abs/path/to/dsh-macos-notifier`).
-2. Edit the profile's `package.json` (`~/.dsh/profiles/<profile>/package.json`):
-   - add `"dsh-macos-notifier": "link:/abs/path/to/dsh-macos-notifier"` to `dependencies`
-   - add `"dsh-macos-notifier"` to the `dsh.profile.bundles` array
-3. Install dependencies in the profile directory (DSH also does this on its next start), then restart DSH.
-
-### C. From source
-
-1. `git clone https://github.com/veritaswiki/dsh-macos-notifier.git` anywhere.
-2. Same as B, but write the dependency as `"dsh-macos-notifier": "file:/abs/path/to/dsh-macos-notifier"`.
-3. Restart DSH.
-
-### Dependencies
-
-`client.js` only requires `react` (supplied by the host), and `index.js` has no imports at all. There is therefore nothing to install separately and no `@deepseek-ai/*` package is needed; the repository ships no `node_modules`.
-
-### Allow notifications after installing
-
-On macOS, open **System Settings → Notifications → DeepSeek Harness → Banners** and turn on **Allow Notifications**. System banners require the user to grant notification permission to DeepSeek Harness; the banner title is the session name, and clicking it returns to that session.
-
-The in-app notice always appears, regardless of system notification permission: it stays for 9 seconds while the DSH window is in the foreground and focused, or 60 seconds while it is in the background or unfocused. It still appears alongside an allowed system banner; without permission, only the in-app notice appears.
+**UI layer.** The system notification uses the renderer's `new Notification(title, { body, tag: 'dsh-session-<id>' })`; `tag` makes banners for one session replace each other instead of stacking, and the click handler calls the host's `uiWorkspace.openSession(sessionId)` to return to that session. The in-app card is imperative DOM inside a `[data-mn-layer]` container on `body`, not a React slot, so any page can show it; styles are injected once through the `shell.overlay` slot and removed with the plugin.
 
 ## Configuration
 
-There is **no settings page**: `apply()` in `index.js` is empty and there is no Config schema, so nothing is configurable from the UI. What exists are the code constants and the system permission below:
+**There is no settings page** and no Config schema: `index.js`'s `apply()` is empty, so nothing in the UI can be changed. Only code constants and the system permission are tunable:
 
-| Key | Location | Type | Default | Meaning |
+| Key | Where | Type | Default | What changing it does |
 | --- | --- | --- | --- | --- |
-| `THROTTLE_MS` | `client.js` | number | `2000` | Minimum gap between two system notifications for one session (ms) |
-| `PENDING_TTL_MS` | `client.js` | number | `90000` | Lifetime of the pending `sessionId` in `localStorage` (ms) |
-| `PENDING_KEY` | `client.js` | string | `'dsh.macos-notifier.pending'` | `localStorage` key holding the pending target |
-| Notice lifetime | `client.js` | number | `9000` (focused) / `60000` (unfocused) | Milliseconds before an in-app notice disappears |
-| Notices on screen | `client.js` | number | `3` | Beyond that the oldest one is removed |
-| `dsh.client.immediately` | `package.json` | boolean | `true` | The client module loads with the host |
-| `dsh.bundle.patch` | `package.json` | string | `./cordis.patch.yml` | Bundle patch entry |
-| Notification permission | System Settings → Notifications → DeepSeek Harness | enum | not granted | When not granted `systemNotify()` returns `false` and no banner is posted |
+| Foreground lifetime | `client.js` `announce()` | number(ms) | `9000` | How long a card stays while the window is visible and focused; hovering or keyboard focus pauses the countdown |
+| Background lifetime | `client.js` `announce()` | number(ms) | `60000` | How long a card stays while the window is hidden or unfocused, so it is still there when you come back |
+| `THROTTLE_MS` | `client.js` | number(ms) | `2000` | Minimum gap between two **system notifications** for one session; the second one inside the window posts no banner (the in-app card is not throttled) |
+| `MAX_TOASTS` | `client.js` | number | `3` | Visible cards at once; beyond that the oldest leaves first and the rest queue |
+| `MOTION` | `client.js` | object | enter `200` / exit `144` / yield `110` / micro `110` | Motion tiers, see below; larger is only slower, never smoother |
+| `PENDING_TTL_MS` | `client.js` | number(ms) | `90000` | How long the pending jump target stays in `localStorage`; older targets are dropped |
+| `PENDING_KEY` | `client.js` | string | `dsh.macos-notifier.pending` | Storage key for the pending target; changing it discards targets left by older versions |
+| `dsh.client.immediately` | `package.json` | boolean | `true` | Loads the client module with the host; `false` starts watching a step later and may miss the first completion |
+| System notification permission | System Settings → Notifications → DeepSeek Harness | enum | not granted | Without it there is no banner; the in-app card still appears, and the plugin never opens the pane for you silently |
 
-## Known limitations
+**Invalid values**: every duration is "milliseconds with a `|| default` fallback" — `0`, `NaN`, and non-numbers collapse to the default, so a card can never stay forever; a negative value dismisses immediately. A `MAX_TOASTS` below 1 means no card ever enters (nothing crashes, the cards are simply off).
 
-- **macOS only, in practice**: this uses the renderer's web `Notification`. Opening the same web GUI in a normal browser sends notifications through that browser with its own permission, and this plugin does not take over.
-- **No banner without permission**: `systemNotify()` returns `false` straight away when `Notification.permission !== 'granted'`; the in-app notice appears whether permission is granted or not, for 9 seconds in the foreground / 60 seconds in the background.
-- **The user has to grant permission once**: it is requested only from the bell's click gesture (a request on page load is rejected by the system). When the state is `denied` or `default`, clicking the bell opens the system notification settings rather than a permission dialog.
-- **Two host contracts**: the event name `api-session/status`, and the `byId[]` fields in `sessions.list.getSnapshot()` (`title` / `displayTitle` / `running` / `origin` / `parentId` / `blank`, with legacy `label` / `parentSessionId` support). Polling every 800 ms starts only when `remote.$on` is unavailable or subscription throws; renaming the event alone does not switch to polling if subscription still succeeds. Statically checked against DSH `0.2.2-rc.5`; evidence paths are in `CHANGELOG.md`. The declared compatibility range is `>=0.2.2-rc.1 <0.3.0`; not every version in that range has been run.
-- **The click fallback expires after 90 seconds**: if clicking the banner only brings the window forward without firing `onclick`, the `focus` handler jumps once; past `PENDING_TTL_MS` it does not.
-- **Not a notification centre**: no history, no grouping, nothing adjustable from the UI; the in-app notice is fixed to the bottom-right of the page (`z-index: 2147483000`).
-- **Throttle is hard-coded**: `THROTTLE_MS = 2000` lives in `client.js`; a second turn ending within 2 seconds for the same session does not notify again.
+## Commands and UI
 
-## Files
+This plugin has **no slash commands**. Everything is two UI elements:
 
-| File | Purpose |
+| Element | Where | What it does |
+| --- | --- | --- |
+| Bell | Session header utilities (`conversation.session.header.utilities`, `order: 90`) | One click requests permission and sends a test notification immediately; opaque when granted, translucent when not, and the hover text states which |
+| Card | Bottom-right corner, fixed, at most 3 | Title = session name, subtitle = turn finished plus the click consequence; the `×` only dismisses, the card body is what navigates |
+
+Failures are marked with a hollow dot rather than a colour: a denied permission shows "Not authorized — opened System Settings › Notifications — set DeepSeek Harness to Banners"; an environment without the Notification API shows "No system notifications here — in-app notice only — the macOS app is what posts banners".
+
+## Interaction and motion
+
+The motion grammar follows the delivery charter, section 2: **enter 200ms `cubic-bezier(0.23,1,0.32,1)`, exit 144ms `cubic-bezier(0.32,0,0.67,0)` (= enter × 0.72), yield and micro-feedback 110ms**; only `transform` and `opacity` animate, zero bounce, everything is a `transition` so it stays interruptible.
+
+| State | Behaviour |
 | --- | --- |
-| `package.json` | bundle manifest: `dsh.bundle.patch` + `dsh.client` (web, immediate) |
-| `cordis.patch.yml` | inserts the `macos-notifier` loader row (`insert.name` must equal the package name) |
-| `index.js` | host side: empty plugin, only provides a togglable loader entry |
-| `client.js` | all client logic: status edge, system notification, in-app notice, bell |
-| `locale/zh.json`, `locale/en.json` | title and description for the plugin manager |
-| `icon.svg` | plugin icon (used inside DSH) |
-| `assets/icon-180.png` | 180×180 bitmap icon |
+| Appearing | Fades in from 6px below into place over 200ms, which also says where it came from |
+| Staying | 9s focused / 60s unfocused; pointer hover or keyboard focus pauses the countdown and resuming keeps the remaining time |
+| Several at once | One card enters at a time — the next waits for the current 200ms entry; at most 3 visible, the rest queue |
+| Same session again | No second card: text is replaced in place, the timer resets, plus a 110ms micro feedback (matching the system banner's `tag` replacement) |
+| Pushed out by a newer one | The oldest yields with a 110ms exit first, then the new card enters; two cards never move at the same time |
+| Click | Navigates immediately (no waiting on animation) while the card exits over 144ms, through the same `uiWorkspace.openSession` as a banner click |
+| Dismiss | The `×` has its own 22×22 hit area and `stopPropagation`: dismiss only, never navigate; both `title` and `aria-label` say so |
+| Failure | Hollow dot plus three-part copy (what happened → current state → next step), no flicker |
 
-## Development
+No focus stealing, no modal: cards are not focused by default, so keyboard users only reach the `×` by Tab. When the card stack would cover the input you are typing in, the whole layer lifts above the field with `transform` — computed before the card enters, so the lift is never seen moving.
 
-```bash
-node --check index.js
-node --check client.js
-node scripts/sanitize-check.mjs
+**`prefers-reduced-motion: reduce`**: the CSS block in `client.js` sets `--mn-dur` to zero and `prefersReducedMotion()` additionally suppresses the inline micro feedback, so every duration is 0; appearing and disappearing remain a clear shown/not-shown switch — the state is still readable, it just stops moving.
+
+## Known limits and failure behaviour
+
+- **Only meaningful in DSH on macOS**: it uses the renderer's Web `Notification`. In a plain browser the browser posts its own notifications with its own permission; this plugin does not take over.
+- **No permission means the in-app card only**: `systemNotify()` returns `false` whenever `Notification.permission !== 'granted'`. That is the design, not a fault.
+- **The first grant needs a user gesture**: a request at page load is rejected by the system, so permission is only asked for on a bell click; on `denied` / `default` that click opens **System Settings**, not a permission dialog.
+- **No distinction between "finished" and "interrupted"**: every `running → false` transition notifies, including a turn you stopped by hand — there is no "muted when interrupted" rule. The host's status event carries only `(sessionId, running)`, with no interruption flag to branch on.
+- **No AppleScript / `osascript` / Script Editor / terminal channel**: when the host has no `uiWorkspace`, clicking a banner only brings the window forward; it never opens an external app or editor.
+- **Depends on two host contracts**: the `api-session/status` event name, and the `sessions.list` snapshot's `byId[]` fields (`title` / `displayTitle` / `running` / `origin` / `parentId` / `blank`, plus legacy `label` / `parentSessionId`). The 800 ms polling only starts when `remote.$on` is unavailable or throws; an event-name change with a still-successful subscription does not switch it on.
+- **The fallback jump lasts 90 seconds**: if clicking a banner only brings the window forward without firing `onclick`, a `focus` listener jumps once; past `PENDING_TTL_MS` it does not.
+- **Visible only inside this window**: the in-app card is a page-level `position: fixed` layer (`z-index: 2147483000`); it cannot cover other apps' windows or a full-screen app, and macOS decides which display a banner appears on.
+- **The throttle is hard-coded**: `THROTTLE_MS = 2000`; a second completion within two seconds posts no second banner.
+
+## Compatibility
+
+| Item | Range | Basis |
+| --- | --- | --- |
+| DSH | `>=0.2.2-rc.1 <0.3.0` | `engines.dsh` in `package.json`; contract-level static verification against `0.2.2-rc.5` on 2026-11-29, evidence table in `CHANGELOG.md` 0.1.1 |
+| Node | `>=20` | Standard ESM and browser APIs only, no runtime dependencies |
+| Platform | macOS | The notification plus in-app card pairing is designed around macOS banner suppression |
+
+What is declared is source and type-contract compatibility, not a run of every version in range; `0.3.0` is not published yet (as of 2026-12-01 npm has DSH `0.2.2-rc.5` as latest, plus `0.2.3-alpha.3`), and adaptation is tracked in `ROADMAP.md`.
+
+## Roadmap
+
+See [ROADMAP.md](./ROADMAP.md). Current band: `0.1.x` maintenance — experience fixes only, no new capabilities.
+
+## Uninstall and rollback
+
+```
+plugin_manager({ action: "set_bundle", target: "dsh-macos-notifier", enabled: false })
+plugin_manager({ action: "remove_bundle", target: "dsh-macos-notifier" })
 ```
 
-There is no automated test suite (no `test/` directory, no `test` script in `package.json`); CI runs only the syntax check and the sanitization gate.
+For a manual install, reverse the steps: drop `"dsh-macos-notifier"` from `dsh.profile.bundles`, drop the `dependencies` line, restart DSH.
 
-`scripts/sanitize-check.mjs` is the sanitization gate: absolute home paths, private package scope, loopback addresses, private key material, internal address ranges, internal host names and token prefixes are all rejected; any hit exits with code 1.
+Rollback is clean: no state files, no processes, no host configuration changes — the only residue is the `localStorage` key `dsh.macos-notifier.pending`, which expires after 90 seconds and can be cleared by hand. Install an older version to roll back the code; the card layer is recreated on the next start.
 
 ## License
 

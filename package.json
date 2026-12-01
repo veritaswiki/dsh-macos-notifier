@@ -1,8 +1,8 @@
 {
   "name": "dsh-macos-notifier",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
-  "description": "Posts a macOS notification titled with the session name when that session finishes a turn; clicking the notification returns to the session.",
+  "description": "Posts a macOS notification titled with the session name when a session finishes a turn, plus a card that always appears in the app (9s focused / 60s unfocused); clicking either returns to the session. No osascript, no child process.",
   "license": "MIT",
   "author": {
     "name": "veritaswiki",
@@ -45,6 +45,7 @@
     "README.md",
     "README.en.md",
     "CHANGELOG.md",
+    "ROADMAP.md",
     "LICENSE"
   ],
   "publishConfig": {

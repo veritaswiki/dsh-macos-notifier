@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.1.2] - 2026-12-01
+
+中文条目。行为语义未改：9 秒 / 60 秒、2 秒节流、`tag` 替换、子代理与空白会话过滤、90 秒补跳窗口、同屏最多 3 张，全部与 0.1.1 一致。
+
+### Verified
+
+- `node --check index.js` 与 `node --check client.js` 通过；`node scripts/sanitize-check.mjs` 输出 `clean (0 hits)`。
+- 逻辑级烟测（假 DOM + 虚拟时钟驱动**真实** `client.js`，脚本不入库）29 项全绿，覆盖：进场与标题取值、系统通知 `tag`、同会话合并、3 张上限时最旧一张以 `yield` 让位、悬停暂停后按剩余时间退场、点击跳转、关闭不触发跳转、子代理与空白会话不通知、未授权时只出应用内提示、后台 60 秒不外溢、reduced-motion 下不写内联时长、全流程无内部警告。
+- 该烟测在过程中抓到并修掉一个死锁：`drain()` 在提示容器还没懒创建时提前返回，第一条提示永远不会出现。
+- 宿主契约调用点逐行沿用 0.1.1：`api-session/status`、`sessions.list.getSnapshot().byId`、`uiWorkspace.openSession`、`slots.inject/register`、`locale.register/bind`。
+- 未做的验证：真机视觉验收（动效顺滑度、深浅色、窄窗）与冷装烟测按交付宪章第七节由主控执行。
+
+### Changed
+
+- 文案：副标题统一为「这一轮已结束 · 点击回到该会话」；未授权与不支持环境改成三段式（发生了什么 → 当前状态 → 下一步）；关闭按钮的 `title` 与 `aria-label` 写明「不会跳转」。
+- 动效：进场 200 ms `cubic-bezier(0.23,1,0.32,1)`、退场 144 ms `cubic-bezier(0.32,0,0.67,0)`、让位与微反馈 110 ms；只动 `transform` 与 `opacity`，删掉原来的 `background-color .12s`、`color .12s` 颜色过渡。
+- 堆叠：由 `flex + gap` 改为绝对定位 + `--mn-slot` 位移，卡片的进出与让位只改 `transform`，其余卡片跟着平滑滑动。
+- 同会话的重复结束改为原地替换文案并重置计时（对齐系统通知的 `tag` 语义），附 110 ms 微反馈；连续不同会话则排队，一次只进一张。
+- 提示层宽度 252 px → 264 px，副标题最多 3 行，关掉原来单行溢出。
+- 铃铛状态在窗口重新获得焦点、页面可见性变化时重读权限，不再停在启动那一刻的旧值。
+- 文档：README / README.en.md 按交付宪章第四节 12 段重写并一一对应，新增 `ROADMAP.md`，补 npm 徽章；`package.json` 的 `files` 收录 `ROADMAP.md`。
+
+### Fixed
+
+- 第一条应用内提示永远不出现（`drain()` 在容器懒创建之前就返回了）。
+- 超过 3 条时旧卡片被 `removeChild` 直接抹掉，没有退场过程。
+- 提示层可能盖住正在输入的输入框：按 `document.activeElement` 的矩形整体抬升，且在提示进场之前算好，看不见它移动。
+- `prefers-reduced-motion` 全仓 0 处命中：CSS 把 `--mn-dur` 归零，JS 侧再跳过内联微反馈，状态仍可辨识。
+- 关闭按钮 16 px 热区偏小且紧贴卡片点击区，容易误触跳转 → 22×22、独立 `stopPropagation`、悬停时才加深。
+- 新卡片正好落在指针下方时会被立刻计时 → 检测到 `:hover` 即暂停。
+
 ## [0.1.1] - 2026-11-29
 
 ### Changed
